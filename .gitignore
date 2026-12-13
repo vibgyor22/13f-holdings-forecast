@@ -1,0 +1,10 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# data stays off GitHub
+/data/
+
+# files Python and Jupyter create
+__pycache__/
+.ipynb_checkpoints/
