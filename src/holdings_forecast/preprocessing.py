@@ -1,5 +1,7 @@
 """Clean the raw 13F tables."""
 
+from datetime import date
+
 import polars as pl
 
 from holdings_forecast.config import load_config
@@ -40,6 +42,7 @@ def clean_holdings(filings: pl.LazyFrame) -> pl.LazyFrame:
 
 def sum_duplicates(holdings: pl.LazyFrame) -> pl.LazyFrame:
     """Make one row per manager, quarter and stock."""
+    holdings = holdings.with_columns(pl.col("CUSIP").str.to_uppercase())
     groups = holdings.group_by("CIK", "PERIODOFREPORT", "CUSIP")
     return groups.agg(
         pl.col("SSHPRNAMT", "VALUE", "VOTING_AUTH_SOLE").sum(),
@@ -47,3 +50,32 @@ def sum_duplicates(holdings: pl.LazyFrame) -> pl.LazyFrame:
         pl.col("FILING_DATE", "FILINGMANAGER_STATEORCOUNTRY").min(),
         (pl.col("ISAMENDMENT") == "Y").any().alias("IS_AMENDED"),
     )
+
+
+def fix_units(holdings: pl.LazyFrame) -> pl.LazyFrame:
+    """Put VALUE in dollars and flag rows with odd prices."""
+    value = pl.col("VALUE")
+    price = pl.when(value > 0).then(value / pl.col("SSHPRNAMT"))
+    ratio = price / price.median().over("CUSIP", "PERIODOFREPORT")
+
+    # Filings before 3 January 2023 are in thousands
+    old = pl.col("FILING_DATE") < date(2023, 1, 3)
+    holdings = holdings.with_columns(
+        VALUE=pl.when(old).then(value * 1000).otherwise(value)
+    )
+
+    # Some managers used the wrong units: rescale their whole filing
+    holdings = holdings.with_columns(RATIO=ratio)
+    typical = pl.col("RATIO").median().over("CIK", "PERIODOFREPORT")
+    fixed = (
+        pl.when(typical < 0.01)
+        .then(value * 1000)
+        .when(typical > 100)
+        .then(value / 1000)
+        .otherwise(value)
+    )
+    holdings = holdings.with_columns(VALUE=fixed)
+
+    # Flag rows more than 1.5 times above or below the stock's median
+    odd = ~ratio.is_between(1 / 1.5, 1.5)
+    return holdings.with_columns(PRICE_ODD=odd.fill_null(True)).drop("RATIO")
