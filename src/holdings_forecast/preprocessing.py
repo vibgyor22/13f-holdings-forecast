@@ -13,6 +13,8 @@ def clean_filings() -> pl.LazyFrame:
     submission = load_data("SUBMISSION")
     coverpage = load_data("COVERPAGE")
     filings = submission.join(coverpage, on="ACCESSION_NUMBER")
+    # Some manager IDs lack leading zeros, so pad them all to 10 digits
+    filings = filings.with_columns(pl.col("CIK").str.zfill(10))
     filings = filings.filter(pl.col("REPORTTYPE") != "13F NOTICE")
     first = load_config()["window"]["first_period"]
     filings = filings.filter(pl.col("PERIODOFREPORT") >= first)
