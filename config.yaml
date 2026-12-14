@@ -1,0 +1,12 @@
+paths:
+  zips: data/raw/zips
+  parquet: data/raw/parquet
+  prepared: data/prepared.parquet
+
+window:
+  first_period: 2013-06-30
+  last_period: 2026-03-31
+
+model:
+  random_state: 42
+  test_size: 0.2
