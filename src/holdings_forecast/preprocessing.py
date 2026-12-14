@@ -24,7 +24,7 @@ def apply_amendments(filings: pl.LazyFrame) -> pl.LazyFrame:
     is_addon = pl.col("AMENDMENTTYPE").eq_missing("NEW HOLDINGS")
     addons = filings.filter(is_addon)
     full = filings.filter(~is_addon)
-    full = full.sort("FILING_DATE", "AMENDMENTTYPE")
+    full = full.sort("FILING_DATE", "AMENDMENTTYPE", "ACCESSION_NUMBER")
     latest = full.unique(
         subset=["CIK", "PERIODOFREPORT"], keep="last", maintain_order=True
     )
