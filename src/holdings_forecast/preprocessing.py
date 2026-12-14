@@ -27,3 +27,23 @@ def apply_amendments(filings: pl.LazyFrame) -> pl.LazyFrame:
         subset=["CIK", "PERIODOFREPORT"], keep="last", maintain_order=True
     )
     return pl.concat([latest, addons])
+
+
+def clean_holdings(filings: pl.LazyFrame) -> pl.LazyFrame:
+    """Keep share holdings from the good filings."""
+    holdings = load_data("INFOTABLE")
+    holdings = holdings.filter(pl.col("SSHPRNAMTTYPE") == "SH")
+    holdings = holdings.filter(pl.col("PUTCALL").is_null())
+    holdings = holdings.filter(pl.col("SSHPRNAMT") > 0)
+    return holdings.join(filings, on="ACCESSION_NUMBER")
+
+
+def sum_duplicates(holdings: pl.LazyFrame) -> pl.LazyFrame:
+    """Make one row per manager, quarter and stock."""
+    groups = holdings.group_by("CIK", "PERIODOFREPORT", "CUSIP")
+    return groups.agg(
+        pl.col("SSHPRNAMT", "VALUE", "VOTING_AUTH_SOLE").sum(),
+        pl.col("NAMEOFISSUER", "TITLEOFCLASS", "INVESTMENTDISCRETION").min(),
+        pl.col("FILING_DATE", "FILINGMANAGER_STATEORCOUNTRY").min(),
+        (pl.col("ISAMENDMENT") == "Y").any().alias("IS_AMENDED"),
+    )
