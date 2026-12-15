@@ -69,9 +69,9 @@ def add_features(rows: pl.LazyFrame, last: pl.LazyFrame) -> pl.LazyFrame:
     rows = rows.with_columns(
         # A manager whose positions all have value 0 gets weight 0, not NaN
         weight=(value / value.sum().over("CIK")).fill_nan(0),
-        log_value=value.log1p(),
+        value=value,
         positions=pl.len().over("CIK"),
-        log_portfolio=value.sum().over("CIK").log1p(),
+        portfolio_value=value.sum().over("CIK"),
         holders=pl.len().over("CUSIP"),
     )
 
@@ -81,9 +81,9 @@ def add_features(rows: pl.LazyFrame, last: pl.LazyFrame) -> pl.LazyFrame:
         "CUSIP",
         "PERIODOFREPORT",
         "weight",
-        "log_value",
+        "value",
         "positions",
-        "log_portfolio",
+        "portfolio_value",
         "holders",
         "last_sold",
         "crowd_sold",
