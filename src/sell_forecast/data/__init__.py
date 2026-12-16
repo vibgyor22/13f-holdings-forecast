@@ -1,11 +1,13 @@
 """Load the SEC Form 13F data sets."""
 
+import shutil
+import urllib.request
 import zipfile
 from pathlib import Path
 
 import polars as pl
 
-from holdings_forecast.config import PROJECT_ROOT, load_config
+from sell_forecast.config import PROJECT_ROOT, load_config
 
 COLUMNS = {
     "SUBMISSION": [
@@ -46,11 +48,62 @@ NUMBERS = [
     "VOTING_AUTH_NONE",
 ]
 
+# The SEC files used in this project
+URL = "https://www.sec.gov/files/{}/data/form-13f-data-sets/{}_form13f.zip"
+QUARTERS = [f"{year}q{q}" for year in range(2013, 2024) for q in range(1, 5)]
+PERIODS = [
+    "01jan2024-29feb2024",
+    "01mar2024-31may2024",
+    "01jun2024-31aug2024",
+    "01sep2024-30nov2024",
+    "01dec2024-28feb2025",
+    "01mar2025-31may2025",
+    "01jun2025-31aug2025",
+    "01sep2025-30nov2025",
+    "01dec2025-28feb2026",
+    "01mar2026-31may2026",
+    "01jun2026-31aug2026",
+]
+# The data starts in the second quarter of 2013, so the first quarter is left out
+FILES = QUARTERS[1:] + PERIODS
+
+
+def download_data(contact: str) -> None:
+    """Download the SEC zip files that are not already saved.
+
+    contact: your name and email, which the SEC asks automated downloads to send.
+    """
+    folder = PROJECT_ROOT / load_config()["paths"]["zips"]
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in FILES:
+        target = folder / f"{name}_form13f.zip"
+        if target.exists():
+            continue
+        # The newest file sits in a different folder on the SEC website
+        section = "structureddata"
+        if name == "01jun2026-31aug2026":
+            section = "datastandardsinnovation"
+        request = urllib.request.Request(
+            URL.format(section, name), headers={"User-Agent": contact}
+        )
+        print("downloading", target.name)
+        # Save under a temporary name, so a broken download is never used
+        part = target.with_suffix(".part")
+        with (
+            urllib.request.urlopen(request, timeout=300) as response,
+            open(part, "wb") as file,
+        ):
+            shutil.copyfileobj(response, file)
+        part.replace(target)
+
 
 def list_zips() -> list[Path]:
     """Return the downloaded zip files, sorted by name."""
     folder = PROJECT_ROOT / load_config()["paths"]["zips"]
-    return sorted(folder.glob("*.zip"))
+    zips = sorted(folder.glob("*.zip"))
+    if not zips:
+        raise FileNotFoundError(f"No zip files in {folder}. Run: pixi run download")
+    return zips
 
 
 def read_table(zip_path: Path, table: str) -> pl.DataFrame:

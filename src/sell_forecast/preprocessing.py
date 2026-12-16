@@ -4,8 +4,8 @@ from datetime import date
 
 import polars as pl
 
-from holdings_forecast.config import load_config
-from holdings_forecast.data import load_data
+from sell_forecast.config import load_config
+from sell_forecast.data import load_data
 
 
 def clean_filings() -> pl.LazyFrame:
