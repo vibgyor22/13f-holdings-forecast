@@ -19,39 +19,32 @@ const spread = Object.entries(D.deciles).map(([name, d]) => {
   const seen = d.sold.filter((_, i) => d.rows[i]);
   return [name, Math.max(...seen) - Math.min(...seen)];
 }).sort((a, b) => b[1] - a[1]);
-const [widest] = spread[0];
-const widestSold = D.deciles[widest].sold.filter((_, i) => D.deciles[widest].rows[i]);
 
 /* ---------- opening ---------- */
 $("#preview").hidden = !D.preview;
-$("#meta").textContent = `SEC Form 13F · FRED · positions dated ${firstQ} to ${lastQ} · ${fmt(O.rows)} positions · ${fmt(O.managers)} managers`;
+$("#meta").textContent = "SEC Form 13F and FRED market data";
+$("#hero-sub").textContent = `Each dot stands for about ${fmt(Math.round(O.rows / COUNT / 1000) * 1000)} of the ${fmt(O.rows)} positions. A column shows how much of a position was sold within the next quarter: 0 is none of it, 1 is all of it.`;
 const mseGain = 1 - MET.lgbm.mse / MET.baseline.mse;
 $("#abstract").textContent = `When many managers sell the same stock at the same time, its price can fall sharply and its other holders are exposed. This study uses SEC Form 13F filings to forecast, for each position a manager holds at quarter end, the fraction of its shares sold by the end of the next quarter. LightGBM cuts mean squared error by ${pct(mseGain, 0)} against predicting the training average and ranks positions with a Gini of ${two(MET.lgbm.gini)} on managers it never saw, but it is weak at telling whether any selling happens (AUC ${two(MET.lgbm.any_auc)}).`;
+const stat = (number, text) => `<div><b>${number}</b><span>${text}</span></div>`;
+$("#stats").innerHTML = `
+  <div class="group"><h3>Data</h3><div class="row">${[
+    stat(fmt(O.rows), "positions: one manager, one stock, one quarter"),
+    stat(fmt(O.managers), `managers, ${fmt(D.split.train_managers)} for training and ${fmt(D.split.test_managers)} for testing`),
+    stat(D.quarters.length, `quarters of filings, ${firstQ} to ${lastQ}`),
+  ].join("")}</div></div>
+  <div class="group"><h3>Models and results on unseen managers</h3><div class="row">${[
+    stat("2", "models: a binomial GLM and LightGBM"),
+    stat("−" + pct(mseGain), `LightGBM mean squared error against the training average (GLM −${pct(1 - MET.glm.mse / MET.baseline.mse)})`),
+    stat(two(MET.lgbm.gini), "LightGBM Gini, how well positions are ranked"),
+    stat(two(MET.lgbm.exit_auc), "LightGBM AUC for telling full exits from the rest"),
+  ].join("")}</div></div>`;
 $("#findings").innerHTML = [
   `<b>${pct(O.kept, 0)}</b> of positions are not reduced and <b>${pct(O.sold, 0)}</b> are closed completely. The average fraction sold is <b>${pct(O.mean)}</b>.`,
   `LightGBM cuts mean squared error by <b>${pct(mseGain)}</b> against predicting the training average. GLM: <b>${pct(1 - MET.glm.mse / MET.baseline.mse)}</b>.`,
   `Ranking is the stronger result: Gini <b>${two(MET.lgbm.gini)}</b>, exit AUC <b>${two(MET.lgbm.exit_auc)}</b>. Any-sale AUC is only <b>${two(MET.lgbm.any_auc)}</b>.`,
   `LightGBM relies most on ${listed(rank("lgbm").slice(0, 3).map((r) => `<b>${plainName(r[0])}</b>`))}.`,
 ].map((t) => `<li>${t}</li>`).join("");
-
-$("#cards").innerHTML = [
-  ["#target", "Target", pct(O.sold, 0), "of positions closed completely within a quarter", spark(D.histogram.map((h) => h[1]))],
-  ["#features", "Widest gap", `${pct(Math.min(...widestSold), 0)} to ${pct(Math.max(...widestSold), 0)}`, `average sold across tenths of ${plainName(widest)}`, spark(D.deciles[widest].sold, C.orange)],
-  ["#results", "Accuracy", two(MET.lgbm.gini), "LightGBM Gini on unseen managers", spark([MET.baseline.gini, MET.glm.gini, MET.lgbm.gini], C.blue)],
-  ["#dashboard", "Over time", pct(O.mean), "average fraction sold, all quarters", `<div id="card-time"></div>`],
-].map(([link, label, number, text, chart]) => `<a href="${link}"><h3>${label}</h3><strong>${number}</strong><span>${text}</span>${chart}</a>`).join("");
-const perQuarter = D.quarters.map(() => [0, 0]);
-for (const r of D.cube) { perQuarter[r[0]][0] += r[4]; perQuarter[r[0]][1] += r[5]; }
-$("#card-time").innerHTML = spark(perQuarter.map((q) => q[1] / q[0]));
-
-/* ---------- 01 the filing: notes mark columns ---------- */
-const notes = [...document.querySelectorAll(".notes li")];
-function mark(name) {
-  notes.forEach((n) => n.classList.toggle("on", n.dataset.for === name));
-  document.querySelectorAll("[data-mark]").forEach((m) => m.classList.toggle("on", m.dataset.mark === name));
-}
-notes.forEach((n) => { n.onpointerenter = n.onfocus = n.onclick = () => mark(n.dataset.for); });
-mark("value");
 
 /* ---------- 02 cleaning funnel ---------- */
 const FILINGS = 409685, LINES = 116174631;
@@ -67,10 +60,11 @@ const funnel = [
 ];
 funnel.forEach((s) => { s.number = fmt(s.left); });
 
+/* Where the kept dots of the first step sit. The opening dots flow into this area. */
+const funnelMain = (box) => ({ x: box.x, y: box.y + 20, w: box.w * (box.w < 600 ? 0.54 : 0.68), h: box.h - 30 });
 makeScene("#funnel", funnel, (k, box) => {
   const lines = k >= 4, start = lines ? 4 : 0, total = lines ? LINES : FILINGS;
-  const narrow = box.w < 600;
-  const main = { x: box.x, y: box.y + 20, w: box.w * (narrow ? 0.54 : 0.68), h: box.h - 30 };
+  const narrow = box.w < 600, main = funnelMain(box);
   const side = { x: box.x + box.w * (narrow ? 0.58 : 0.72), w: box.w * (narrow ? 0.42 : 0.28) };
   const sizes = [funnel[k].left];
   for (let j = start + 1; j <= k; j++) sizes.push(funnel[j - 1].left - funnel[j].left);
@@ -96,6 +90,7 @@ function appleBins(factor) {
 }
 const targetBins = Array(22).fill(0);
 D.histogram.forEach(([b, n]) => { targetBins[b] = n; });
+makeHero(targetBins, funnelMain);
 const splitSteps = [
   { short: "All positions", unit: "positions not reduced", number: pct(targetBins[0] / O.rows), text: `The target for all ${fmt(O.rows)} positions, with share counts adjusted for splits (last two steps). The left column is 0: no selling, including purchases. The columns between are steps of 5%.` },
   { short: "Full exits", unit: "positions closed completely", number: pct(targetBins[21] / O.rows), text: "The right column is 1: the position is gone. Because values pile up at 0 and 1, both models use a binomial loss, which keeps forecasts between 0 and 1." },

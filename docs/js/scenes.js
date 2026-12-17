@@ -118,3 +118,109 @@ function histogram(values, box, colour, seed = 11) {
   const tops = values.map((v, i) => ({ x: box.x + (i + 0.5) * band, y: box.y + box.h - (v / most) * box.h }));
   return { places, tops };
 }
+
+/* The first view: dots settle into the target histogram and move away from the pointer.
+   One dot in six is drawn on a second canvas that stays on screen: as the page scrolls,
+   those dots drift down and flow into the dots of the cleaning scene. */
+function makeHero(values, funnelMain) {
+  const hero = $("#hero"), canvas = $("#hero-canvas"), plot = $("#hero-plot"), ctx = canvas.getContext("2d");
+  const r = random(3);
+  const dots = Array.from({ length: COUNT }, () => ({ x: 0, y: 0, size: 1 + r() * 1.1, ease: 0.03 + r() * 0.04, phase: r() * 7, placed: false }));
+  let w = 0, h = 0, places = [], labels = [], visible = true, pointer = null;
+  const STEP = 6;
+  dots.forEach((d, i) => {
+    if (i % STEP === 0) Object.assign(d, { fx: r(), fy: r(), speed: 0.08 + r() * 0.2, rx: r(), ry: r() });
+  });
+  const trail = document.createElement("canvas");
+  trail.id = "trail";
+  trail.setAttribute("aria-hidden", "true");
+  document.body.append(trail);
+  const tctx = trail.getContext("2d");
+
+  function resize() {
+    const ratio = devicePixelRatio || 1, outer = hero.getBoundingClientRect(), inner = plot.getBoundingClientRect();
+    w = canvas.clientWidth; h = canvas.clientHeight;
+    canvas.width = w * ratio; canvas.height = h * ratio;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const box = { x: inner.left - outer.left, y: inner.top - outer.top + 40, w: inner.width, h: inner.height - 80 };
+    const colour = (i) => (i === 0 ? C.blue : i === values.length - 1 ? C.orange : C.white);
+    const bars = histogram(values, box, colour);
+    const base = box.y + box.h + 22, last = values.length - 1, total = values.reduce((a, b) => a + b, 0);
+    places = bars.places;
+    labels = [
+      { x: bars.tops[0].x, y: bars.tops[0].y - 8, text: pct(values[0] / total, 0), colour: C.text },
+      { x: bars.tops[last].x, y: bars.tops[last].y - 8, text: pct(values[last] / total, 0), colour: C.text },
+      { x: bars.tops[0].x, y: base, text: "0" }, { x: bars.tops[last].x, y: base, text: "1" },
+      { x: box.x + box.w / 2, y: base, text: "fraction of the position sold, steps of 0.05" },
+    ];
+    dots.forEach((d, i) => {
+      if (d.placed && !still) return;
+      d.placed = true;
+      d.x = still ? places[i].x : r() * w;
+      d.y = still ? places[i].y : r() * h;
+    });
+  }
+  const clamp = (x) => Math.min(1, Math.max(0, x));
+  const smooth = (x) => x * x * (3 - 2 * x);
+  /* s: 0 while the hero is on screen, 1 once it has gone. c: 0 until the cleaning scene
+     starts to enter, 1 once it is pinned. Position and brightness blend between the three places. */
+  function drawTrail() {
+    const ratio = devicePixelRatio || 1, W = trail.clientWidth, H = trail.clientHeight;
+    if (trail.width !== Math.round(W * ratio)) { trail.width = W * ratio; trail.height = H * ratio; }
+    tctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    tctx.clearRect(0, 0, W, H);
+    const top = hero.getBoundingClientRect(), s = smooth(clamp((52 - top.top) / (top.height * 0.6)));
+    const scene = $("#funnel"), c = smooth(clamp((H - scene.getBoundingClientRect().top) / (H - 52)));
+    if (c >= 1) return;
+    const box = scene.querySelector("canvas").getBoundingClientRect(), main = funnelMain(area(scene, box.width, box.height));
+    dots.forEach((d, i) => {
+      if (i % STEP !== 0 || !places[i]) return;
+      const frac = (((d.fy - (scrollY * d.speed) / H) % 1) + 1) % 1;
+      let x = top.left + d.x, y = top.top + d.y;
+      x += (d.fx * W - x) * s; y += (H * (0.08 + 0.84 * frac) - y) * s;
+      x += (box.left + main.x + d.rx * main.w - x) * c; y += (box.top + main.y + d.ry * main.h - y) * c;
+      let a = 0.85 - 0.55 * s;
+      a *= 1 - s * (1 - c) * (1 - Math.sin(Math.PI * frac));
+      a += (0.7 - a) * c;
+      tctx.globalAlpha = a * (1 - smooth(clamp((c - 0.8) / 0.2)));
+      tctx.fillStyle = places[i].colour;
+      tctx.beginPath();
+      tctx.arc(x, y, d.size, 0, 7);
+      tctx.fill();
+    });
+  }
+  function draw(time) {
+    if (visible) {
+      ctx.clearRect(0, 0, w, h);
+      const t = time / 1000;
+      dots.forEach((d, i) => {
+        const p = places[i];
+        if (!p) return;
+        let x = p.x, y = p.y;
+        if (!still) { x += Math.sin(t * 0.8 + d.phase) * 1.5; y += Math.cos(t * 0.7 + d.phase * 1.3) * 1.5; }
+        if (pointer) {
+          const dx = x - pointer.x, dy = y - pointer.y, dist = Math.hypot(dx, dy);
+          if (dist < 90 && dist > 0) { x += (dx / dist) * (90 - dist) * 0.5; y += (dy / dist) * (90 - dist) * 0.5; }
+        }
+        d.x += (x - d.x) * d.ease; d.y += (y - d.y) * d.ease;
+        if (!still && i % STEP === 0) return;
+        ctx.globalAlpha = p.a;
+        ctx.fillStyle = p.colour;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.size, 0, 7);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+      ctx.font = "11px 'IBM Plex Mono', monospace";
+      ctx.textAlign = "center";
+      labels.forEach((l) => { ctx.fillStyle = l.colour || C.muted; ctx.fillText(l.text, l.x, l.y); });
+    }
+    if (!still) drawTrail();
+    requestAnimationFrame(draw);
+  }
+  hero.onpointermove = (e) => { const b = canvas.getBoundingClientRect(); pointer = { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  hero.onpointerleave = () => { pointer = null; };
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; }).observe(hero);
+  new ResizeObserver(resize).observe(hero);
+  requestAnimationFrame(draw);
+}
