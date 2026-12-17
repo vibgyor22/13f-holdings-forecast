@@ -96,13 +96,15 @@ explainers = {
 top = {}
 figure, axes = plt.subplots(1, 2, figsize=(12, 6))
 for axis, (name, explainer) in zip(axes, explainers.items()):
-    result = explainer.model_parts(random_state=seed).result
+    # All test rows (N=None). One shuffle per feature is enough with this many rows
+    result = explainer.model_parts(N=None, B=1, random_state=seed).result
     loss = result.set_index("variable")["dropout_loss"]
     importance = loss.drop(["_full_model_", "_baseline_"]) - loss["_full_model_"]
     importance = importance.sort_values()
     axis.barh(importance.index, importance.values)
     axis.set_title(name)
     axis.set_xlabel("increase in RMSE")
+    axis.xaxis.set_major_locator(plt.MaxNLocator(4))
     top[name] = importance.index[::-1][:5].tolist()
     print(name, "top 5:", top[name])
 figure.tight_layout()
@@ -110,11 +112,17 @@ figure.savefig(FIGURES / "feature_importance.png", dpi=200)
 plt.close(figure)
 
 # 6. Partial dependence of both models for the LGBM's top 5 features
-figure, axes = plt.subplots(2, 3, figsize=(15, 8))
-for axis, feature in zip(axes.flat, top["LGBM"]):
+# It averages over 100,000 random test rows: all rows would take many hours
+# Categories go last, in a wider panel so their labels can be read
+numbers_first = sorted(
+    top["LGBM"], key=lambda name: not pd.api.types.is_numeric_dtype(X[name])
+)
+figure, axes = plt.subplot_mosaic([[0, 1, 2], [3, 4, 4]], figsize=(15, 8))
+for axis, feature in zip(axes.values(), numbers_first):
     kind = "numerical" if pd.api.types.is_numeric_dtype(X[feature]) else "categorical"
     for name, explainer in explainers.items():
         profile = explainer.model_profile(
+            N=100_000,
             variables=[feature],
             variable_type=kind,
             random_state=seed,
@@ -129,9 +137,8 @@ for axis, feature in zip(axes.flat, top["LGBM"]):
         axis.set_xscale("symlog")
     if kind == "categorical":
         axis.tick_params(axis="x", labelrotation=90, labelsize=5)
-axes.flat[0].set_ylabel("predicted fraction sold")
-axes.flat[0].legend()
-axes.flat[-1].axis("off")
+axes[0].set_ylabel("predicted fraction sold")
+axes[0].legend()
 figure.tight_layout()
 figure.savefig(FIGURES / "partial_dependence.png", dpi=200)
 plt.close(figure)

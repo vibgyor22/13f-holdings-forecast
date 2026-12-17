@@ -5,7 +5,6 @@ paths:
 
 window:
   first_period: 2013-06-30
-  last_period: 2026-03-31
 
 model:
   random_state: 42

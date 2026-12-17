@@ -25,6 +25,7 @@ prepare = "python -m sell_forecast.features"
 train = "python -u -m sell_forecast.model_training"
 evaluate = "python -u -m sell_forecast.evaluation"
 figures = "python -m sell_forecast.report_figures"
+site = "python docs/build_data.py"
 
 [tool.pixi.dependencies]
 polars = ">=2.2.0,<3"

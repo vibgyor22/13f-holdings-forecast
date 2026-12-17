@@ -91,50 +91,54 @@ lgbm = Pipeline(
     ]
 )
 
-# The settings tried for each model
+# The settings tried for each model.
+# A first grid (alpha up to 0.01; learning_rate 0.05 or 0.1; 100 or 300 trees;
+# 31 or 63 leaves; min_child_weight 1 or 10) had its best values on the edges,
+# so the grids were moved beyond them.
 searches = {
     "glm": (
         glm,
-        {"model__alpha": [0.0001, 0.001, 0.01], "model__l1_ratio": [0, 0.5, 1]},
+        {"model__alpha": [0.001, 0.01, 0.1], "model__l1_ratio": [0, 0.5]},
     ),
     "lgbm": (
         lgbm,
         {
-            "model__learning_rate": [0.05, 0.1],
-            "model__n_estimators": [100, 300],
-            "model__num_leaves": [31, 63],
-            "model__min_child_weight": [1, 10],
+            "model__learning_rate": [0.025, 0.05],
+            "model__n_estimators": [50, 100],
+            "model__num_leaves": [15, 31],
+            "model__min_child_weight": [10, 100],
         },
     ),
 }
 
-# 3. Tune on 1,000 training managers with 5-fold cross-validation.
-# A saved search is reused; delete data/*_search.joblib to tune again.
-best_params = {}
-for name, (pipeline, grid) in searches.items():
-    search_file = PROJECT_ROOT / "data" / f"{name}_search.joblib"
-    if not search_file.exists():
-        sample = load_managers(train_ids[:1000])
-        search = GridSearchCV(
-            pipeline,
-            grid,
-            cv=GroupKFold(5),
-            scoring="neg_mean_squared_error",
-            refit=False,
-            verbose=3,
-        )
-        search.fit(sample[FEATURES], sample["fraction_sold"], groups=sample["CIK"])
-        joblib.dump(search, search_file)
-        del sample  # free the memory
-    search = joblib.load(search_file)
-    print(name, search.best_params_, -search.best_score_)
-    best_params[name] = search.best_params_
+if __name__ == "__main__":
+    # 3. Tune on 1,000 training managers with 5-fold cross-validation.
+    # A saved search is reused; delete data/*_search.joblib to tune again.
+    best_params = {}
+    for name, (pipeline, grid) in searches.items():
+        search_file = PROJECT_ROOT / "data" / f"{name}_search.joblib"
+        if not search_file.exists():
+            sample = load_managers(train_ids[:1000])
+            search = GridSearchCV(
+                pipeline,
+                grid,
+                cv=GroupKFold(5),
+                scoring="neg_mean_squared_error",
+                refit=False,
+                verbose=3,
+            )
+            search.fit(sample[FEATURES], sample["fraction_sold"], groups=sample["CIK"])
+            joblib.dump(search, search_file)
+            del sample  # free the memory
+        search = joblib.load(search_file)
+        print(name, search.best_params_, -search.best_score_)
+        best_params[name] = search.best_params_
 
-# 4. Train each model once on all training managers, with its best settings
-train = load_managers(train_ids)
-for name, (pipeline, _) in searches.items():
-    print("training", name, "on all training managers")
-    pipeline.set_params(**best_params[name])
-    pipeline.fit(train[FEATURES], train["fraction_sold"])
-    joblib.dump(pipeline, PROJECT_ROOT / "data" / f"{name}.joblib")
-    print("saved", name)
+    # 4. Train each model once on all training managers, with its best settings
+    train = load_managers(train_ids)
+    for name, (pipeline, _) in searches.items():
+        print("training", name, "on all training managers")
+        pipeline.set_params(**best_params[name])
+        pipeline.fit(train[FEATURES], train["fraction_sold"])
+        joblib.dump(pipeline, PROJECT_ROOT / "data" / f"{name}.joblib")
+        print("saved", name)
