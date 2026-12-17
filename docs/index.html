@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13F position sales: a forecasting study</title>
+<meta name="description" content="Forecasting the fraction of each US 13F stock position sold in the next quarter.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter+Tight:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav>
+  <a class="brand" href="#top">13F / position sales</a>
+  <span class="links">
+    <a href="#data">01 Data</a>
+    <a href="#cleaning">02 Cleaning</a>
+    <a href="#target">03 Target</a>
+    <a href="#features">04 Features</a>
+    <a href="#models">05 Models</a>
+    <a href="#results">06 Results</a>
+    <a href="#conclusions">07 Conclusions</a>
+    <a href="#dashboard">Dashboard</a>
+    <a href="#method">Method</a>
+  </span>
+  <i id="progress"></i>
+</nav>
+<div id="preview" hidden>Preview data: a few managers only</div>
+
+<main id="top">
+
+<header class="wrap">
+  <h1>Forecasting the fraction of each stock position that 13F managers sell next quarter</h1>
+  <p class="meta" id="meta"></p>
+  <p class="abstract" id="abstract"></p>
+  <div class="summary">
+    <div>
+      <h3>Approach</h3>
+      <ul>
+        <li>Built a panel of positions (one manager, one stock, one quarter) from the SEC's 54 Form 13F data files.</li>
+        <li>Target: share of the position's shares no longer held one quarter later, from 0 to 1.</li>
+        <li>16 features on the position, the portfolio, the stock, last quarter and the market (FRED).</li>
+        <li>A binomial GLM and LightGBM, tuned by 5-fold cross-validation, tested on managers kept out of training.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Findings</h3>
+      <ul id="findings"></ul>
+    </div>
+    <div>
+      <h3>Limits</h3>
+      <ul>
+        <li>13F shows long positions at quarter end. Short positions and trades inside the quarter are not reported.</li>
+        <li>The test set holds out managers, so it does not measure accuracy on future years.</li>
+        <li>Portfolio totals and holder counts are computed after dropping rows with no observed outcome, which lets in a little next-quarter information.</li>
+        <li>Filings appear up to 45 days after a quarter ends, so a forecast is available only after part of the next quarter has passed.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="cards" id="cards"></div>
+</header>
+
+<section id="data" class="wrap">
+  <div class="section-head">
+    <span class="section-num">01</span>
+    <div>
+      <p class="kicker">Data</p>
+      <h2>Form 13F: what a filing reports</h2>
+      <p class="answer">Each filing lists one holding per line: issuer, CUSIP, value, number of shares and who decides on it. Managers with more than $100m in US-listed securities file one within 45 days of every quarter end.</p>
+    </div>
+  </div>
+  <figure class="doc">
+    <figcaption><b>Fig 1.1</b> Berkshire Hathaway's information table for 30 June 2020, as shown on SEC EDGAR. Select or hover over a note to mark its column.</figcaption>
+    <div class="doc-grid">
+      <div class="shot">
+        <img src="img/information_table.jpg" alt="SEC Form 13F information table with columns for issuer, class, CUSIP, value in thousands, shares, discretion, other manager and voting authority" width="1520" height="582">
+        <i data-mark="value" style="left:45%;top:26%;width:5.6%;height:74%"></i>
+        <i data-mark="type" style="left:53%;top:26%;width:11%;height:74%"></i>
+        <i data-mark="lines" style="left:.4%;top:75%;width:42%;height:25%"></i>
+        <i data-mark="manager" style="left:72.5%;top:26%;width:9%;height:74%"></i>
+      </div>
+      <ol class="notes">
+        <li tabindex="0" data-for="value"><b>Value is in thousands of dollars.</b> Filings before 3 January 2023 use thousands, later ones use dollars. <code>fix_units</code> converts them.</li>
+        <li tabindex="0" data-for="type"><b>SH/PRN and PUT/CALL.</b> Only share lines with no put or call are kept. <code>clean_holdings</code></li>
+        <li tabindex="0" data-for="lines"><b>Several lines for one stock.</b> Apple appears more than once. Lines for the same manager, stock and quarter are added into one position. <code>sum_duplicates</code></li>
+        <li tabindex="0" data-for="manager"><b>Other manager.</b> Names the sub-managers who share the decision on that line. It is why one stock can appear on several lines, and it is not used as a feature.</li>
+      </ol>
+    </div>
+  </figure>
+
+  <div class="two">
+    <figure class="doc">
+      <figcaption><b>Fig 1.2</b> Cover page of the same filing. The amendment boxes decide which version counts.</figcaption>
+      <div class="shot">
+        <img src="img/cover_page.jpg" alt="Form 13F cover page with report quarter and amendment check boxes" width="1520" height="370">
+        <i class="on" style="left:.4%;top:41%;width:26%;height:21%"></i>
+      </div>
+      <p>A restatement replaces the earlier report. A "new holdings" amendment adds to it. <code>apply_amendments</code> keeps the latest full report per manager and quarter, plus all additions.</p>
+    </figure>
+    <figure class="doc">
+      <figcaption><b>Fig 1.3</b> The filing's index page. Its accession number, top right, is the key that joins the SEC tables.</figcaption>
+      <div class="shot"><img src="img/filing_index.jpg" alt="SEC EDGAR filing detail page for a 13F-HR" width="1520" height="590"></div>
+      <table>
+        <thead><tr><th>Table used</th><th>One row per</th><th>Gives</th></tr></thead>
+        <tbody>
+          <tr><td>SUBMISSION</td><td>filing</td><td>manager (CIK), filing date, quarter</td></tr>
+          <tr><td>COVERPAGE</td><td>filing</td><td>report type, amendment type, state</td></tr>
+          <tr><td>INFOTABLE</td><td>holding line</td><td>CUSIP, value, shares (124,012,468 rows)</td></tr>
+        </tbody>
+      </table>
+    </figure>
+  </div>
+</section>
+
+<section id="cleaning">
+  <div class="wrap section-head">
+    <span class="section-num">02</span>
+    <div>
+      <p class="kicker">Cleaning</p>
+      <h2>From 409,685 filings to 71,974,369 positions</h2>
+      <p class="answer">Filings are removed first, then holding lines, then rows without an outcome. Scroll to step through the counts.</p>
+    </div>
+  </div>
+  <div class="scene" id="funnel">
+    <div class="pin">
+      <ol class="rail"></ol>
+      <div class="caption" aria-live="polite"></div>
+      <canvas></canvas>
+    </div>
+  </div>
+  <div class="wrap four">
+    <div><h4>Units</h4><p>The price implied by a line (value ÷ shares) is compared with the median price of that stock and quarter. If a filing's median ratio is below 0.01 or above 100, the whole filing is rescaled by 1,000.</p></div>
+    <div><h4>Odd prices</h4><p>A line more than 1.5 times above or below the median is flagged: 1,100,602 lines, 1.4%. Flagged lines are kept but not used for splits or returns.</p></div>
+    <div><h4>Splits</h4><p>A split needs at least 20 holders, a typical share factor above 1.4 or below 0.7, a price move in the opposite direction and 60% of holders within 25% of the typical factor. 586 were found. Section 03 shows why they matter.</p></div>
+    <div><h4>Remaining flaw</h4><p>A stock held by one manager is its own median, so its price can never be flagged. This is why a few very large returns remain.</p></div>
+  </div>
+</section>
+
+<section id="target">
+  <div class="wrap section-head">
+    <span class="section-num">03</span>
+    <div>
+      <p class="kicker">Target</p>
+      <h2>Fraction of each position sold by the next quarter</h2>
+      <p class="answer">fraction sold = 1 − shares next quarter ÷ shares now, limited to the range 0 to 1.</p>
+    </div>
+  </div>
+  <div class="wrap two definition">
+    <div>
+      <h4>Definition</h4>
+      <p>For a position held at the end of a quarter, the target is the share of its shares no longer held one quarter later.</p>
+      <ul>
+        <li>Buying more gives a negative number, which is set to 0.</li>
+        <li>A change of under 1% is set to 0.</li>
+        <li>A stock missing from the manager's next report counts as fully sold, provided the manager still files and some other manager still holds the stock.</li>
+        <li>Share counts are adjusted for stock splits before they are compared (last two steps below).</li>
+      </ul>
+    </div>
+    <div class="calc">
+      <h4>Try the calculation</h4>
+      <label>Shares at the end of this quarter <input id="calc-now" type="number" value="1000" min="1" step="100"></label>
+      <label>Shares one quarter later <input id="calc-next" type="number" value="750" min="0" step="50"></label>
+      <label>Stock split factor <select id="calc-split"><option value="1">none</option><option value="4">4-for-1</option><option value="2">2-for-1</option><option value="0.125">1-for-8</option></select></label>
+      <output id="calc-out"></output>
+    </div>
+  </div>
+  <div class="scene right" id="split-scene">
+    <div class="pin">
+      <ol class="rail"></ol>
+      <div class="caption" aria-live="polite"></div>
+      <canvas></canvas>
+    </div>
+  </div>
+</section>
+
+<section id="features" class="wrap">
+  <div class="section-head">
+    <span class="section-num">04</span>
+    <div>
+      <p class="kicker">Features</p>
+      <h2>Sixteen variables known at quarter end</h2>
+      <p class="answer" id="features-answer"></p>
+    </div>
+  </div>
+  <p class="lead">Every feature is known when the quarter ends. They describe the position (weight, value, last quarter's sale), the manager (number of stocks, portfolio value, location, discretion, amendment), the stock (number of holders, other holders' selling, last return) and the market (Nasdaq return, VIX, 10-year yield). Identifiers are left out, because the test managers are new.</p>
+  <div class="two">
+    <div>
+      <h4><b>Table 4.1</b> The 16 features</h4>
+      <table id="feature-table"><thead><tr><th>Name</th><th>Definition</th><th>Missing</th><th>Scaling</th></tr></thead><tbody></tbody></table>
+      <p class="source">Missing numbers are filled with the training mean in the GLM and left missing for LightGBM. Categories are one-hot encoded.</p>
+    </div>
+    <div>
+      <h4><b>Fig 4.1</b> Skewed variables before and after sign(x)·log(1+|x|)</h4>
+      <div id="skew"></div>
+      <p class="source">40 equal-width bins. The transform is <code>SignedLog</code>, a scikit-learn transformer with its own test. It keeps the sign of negative returns and is applied to the GLM only.</p>
+    </div>
+  </div>
+  <h4><b>Fig 4.2</b> Average fraction sold in ten equal-sized groups of each variable, lowest group on the left</h4>
+  <div class="multiples" id="deciles"></div>
+  <p class="source">All rows with a value. Groups with no rows are blank; they occur where many rows share one value.</p>
+</section>
+
+<section id="models" class="wrap">
+  <div class="section-head">
+    <span class="section-num">05</span>
+    <div>
+      <p class="kicker">Models</p>
+      <h2>A binomial GLM and gradient-boosted trees</h2>
+      <p class="answer">The GLM adds one weighted term per feature and passes the sum through the logistic function. LightGBM adds the outputs of 100 small decision trees, each fitted to the errors left by the trees before it, and applies the same function.</p>
+    </div>
+  </div>
+
+  <div class="splitbar" id="splitbar"></div>
+  <p class="source">Managers, not rows, are split 80/20 (random_state 42), so the test set holds managers the models never saw. Cross-validation folds also keep each manager's rows together.</p>
+
+  <h4><b>Fig 5.1</b> Both models on one real test position</h4>
+  <p>Pick one of four rows from the test set, then move a slider. Only that input changes; the others stay as in the row.</p>
+  <div class="examples" id="examples"></div>
+  <div class="bench">
+    <div class="bench-inputs" id="inputs"></div>
+    <div>
+      <h5>GLM: what each feature adds to the log-odds</h5>
+      <div id="waterfall"></div>
+      <p class="source">Orange raises the forecast, blue lowers it. Each bar starts where the one above ends. The total is the point marked on the curve.</p>
+    </div>
+    <div>
+      <h5>Logistic function: log-odds to fraction sold</h5>
+      <div id="logistic"></div>
+      <div class="pair" id="forecasts"></div>
+    </div>
+  </div>
+
+  <h4><b>Fig 5.2</b> LightGBM: the sum of 100 small trees</h4>
+  <p>Each tree asks a few yes/no questions about the position and returns one number. The numbers from all 100 trees are added to the log-odds, and the logistic function turns the total into a forecast. Step through the trees with the slider or the buttons.</p>
+  <div class="tree-bar">
+    <button class="btn" id="tree-prev">Previous tree</button>
+    <label>Tree <output id="tree-number">1</output> <input id="tree-range" type="range" min="1" value="1"></label>
+    <button class="btn" id="tree-next">Next tree</button>
+    <span id="tree-sum"></span>
+  </div>
+  <div class="tree" id="tree"></div>
+  <p class="source">Orange is the route this position takes. ∅ marks the branch for missing values. Ovals are leaf values, added to the log-odds. Tree 1 also carries the starting average, so its values are larger. The same question twice in a row separates missing values from the rest.</p>
+  <div class="two">
+    <div><h5>Forecast after each tree</h5><div id="boosting"></div></div>
+    <div><h5>Questions asked by this tree</h5><ol class="path" id="path"></ol></div>
+  </div>
+
+  <h4><b>Table 5.1</b> Grid search: cross-validated mean squared error for every combination tried</h4>
+  <div class="two">
+    <div class="sideways"><table id="tune-glm"></table></div>
+    <div class="sideways"><table id="tune-lgbm"></table></div>
+  </div>
+  <p class="source">Folds keep each manager together. The best row is marked and then refitted on every training row. The search used 1,000 managers because the full training set overloaded the laptop.</p>
+</section>
+
+<section id="results" class="wrap">
+  <div class="section-head">
+    <span class="section-num">06</span>
+    <div>
+      <p class="kicker">Results</p>
+      <h2>Out-of-sample accuracy on unseen managers</h2>
+      <p class="answer" id="results-answer"></p>
+    </div>
+  </div>
+  <div class="two">
+    <div>
+      <h4><b>Table 6.1</b> Test managers</h4>
+      <table id="metrics"></table>
+      <p class="source">Baseline: the training average for every row. Gini: how well the ranking concentrates actual selling, against a perfect ranking. Exit AUC: full exits against the rest. Any-sale AUC: any selling against none.</p>
+    </div>
+    <div>
+      <h4><b>Fig 6.1</b> Calibration by tenth of predictions</h4>
+      <div id="calibration"></div><p class="source">Horizontal: tenths of rows, lowest forecast to highest. Dashed is the average forecast, solid the average outcome.</p>
+    </div>
+  </div>
+  <div class="two">
+    <div><h4><b>Fig 6.2</b> Cumulative selling captured, ranked from lowest forecast</h4><div id="lorenz"></div><p class="source">Horizontal: share of rows, lowest forecast first. Vertical: share of all selling. The further a curve sits below the diagonal, the better the ranking.</p></div>
+    <div><h4><b>Fig 6.3</b> Permutation importance: rise in RMSE when a column is shuffled</h4><div id="importance"></div></div>
+  </div>
+  <h4><b>Fig 6.4</b> Partial dependence for LightGBM's five most important features</h4>
+  <div class="multiples wide" id="dependence"></div>
+  <p class="source">Average prediction over 100,000 random test rows with one feature set to each value. It describes the fitted model and is less reliable where features are correlated.</p>
+</section>
+
+<section id="conclusions" class="wrap">
+  <div class="section-head">
+    <span class="section-num">07</span>
+    <div>
+      <p class="kicker">Conclusions</p>
+      <h2>What the forecasts can and cannot be used for</h2>
+      <p class="answer">Ranking positions by how likely heavy selling is. Forecasting the size of an individual sale is much weaker.</p>
+    </div>
+  </div>
+  <div class="four">
+    <div><h4>Main signals</h4><p id="c-signals"></p></div>
+    <div><h4>Use in portfolio management</h4><p>Averaged over a stock's holders, the forecasts give a crowding measure: stocks whose owners are likely to sell heavily. Fig 6.1 shows how far those averages can be trusted. Filings appear up to 45 days after quarter end, so a forecast is available only after that part of the next quarter has passed.</p></div>
+    <div><h4>Where it falls short</h4><p id="c-weak"></p></div>
+    <div><h4>Next steps</h4><p>Test on later years. Add mutual fund flows, earnings dates and news text. Model the two decisions separately: whether to sell, then how much.</p></div>
+  </div>
+</section>
+
+<section id="dashboard">
+  <div class="wrap">
+    <p class="kicker">Reference</p>
+    <h2>Pipeline and key assumptions</h2>
+    <p class="answer">Aim: forecast, for each position held by a US institutional manager, the fraction sold by the next quarter, using only public filings and market data.</p>
+    <ol class="pipeline">
+      <li><b>Download</b><span>54 SEC zip files of 13F data</span><code>data</code></li>
+      <li><b>Clean</b><span>filings, lines, units, prices, splits</span><code>preprocessing</code></li>
+      <li><b>Build</b><span>target, 16 features and 3 FRED series</span><code>features</code></li>
+      <li><b>Train</b><span>grid search, then refit on all training rows</span><code>model_training</code></li>
+      <li><b>Evaluate</b><span>errors, ranking, importance, dependence</span><code>evaluation</code></li>
+    </ol>
+    <table class="assumptions">
+      <thead><tr><th>Assumption</th><th>Rule used</th><th>If it is wrong</th></tr></thead>
+      <tbody>
+        <tr><td>A missing stock was sold</td><td>Zero shares next quarter, when the manager still files and someone still holds the stock</td><td>A stock that every manager drops (merger, delisting) leaves the data. If only some still report an old CUSIP, a code change looks like an exit</td></tr>
+        <tr><td>Very small changes are noise</td><td>Selling under 1% counts as 0</td><td>Slow selling is hidden</td></tr>
+        <tr><td>Purchases are not of interest</td><td>Fraction sold is cut off at 0</td><td>The model cannot tell adding from holding</td></tr>
+        <tr><td>Splits can be read from the holdings</td><td>20 holders, factor above 1.4 or below 0.7, price moving the other way, 60% agreement</td><td>Small stocks' splits are missed</td></tr>
+        <tr><td>Unit errors are whole filings</td><td>Rescale when the filing's median price ratio is below 0.01 or above 100</td><td>Single wrong lines stay, flagged</td></tr>
+        <tr><td>Managers are independent</td><td>80/20 split and folds by manager</td><td>Test scores are too good for related funds</td></tr>
+        <tr><td>Past relations hold</td><td>No split by time</td><td>Accuracy on future quarters is unknown</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="dash wrap">
+    <div class="dash-head">
+      <h2>Data explorer</h2>
+      <div class="filters">
+        <label>From <select id="f-from"></select></label>
+        <label>To <select id="f-to"></select></label>
+        <label>Last quarter <select id="f-history"></select></label>
+        <label>Position size <select id="f-size"></select></label>
+        <label>Stock popularity <select id="f-popular"></select></label>
+        <button id="f-reset" class="btn">Reset</button>
+        <button id="d-csv" class="btn">Download CSV</button>
+      </div>
+    </div>
+    <div class="tiles" id="tiles"></div>
+    <div class="grid">
+      <figure class="panel w8"><figcaption>Average fraction sold by quarter. Model lines and "test actual" use test managers only.</figcaption><div id="d-time"></div></figure>
+      <figure class="panel w4"><figcaption>Outcome of the positions</figcaption><div id="d-outcome"></div></figure>
+      <figure class="panel w4"><figcaption>Fraction sold by size and popularity. Click a cell.</figcaption><div id="d-heat"></div></figure>
+      <figure class="panel w4"><figcaption>Forecast and actual by last quarter's action (test)</figcaption><div id="d-history"></div></figure>
+      <figure class="panel w4"><figcaption>Forecast and actual by position size tenth (test)</figcaption><div id="d-sizes"></div></figure>
+      <figure class="panel w7"><figcaption>250 most widely held securities. Click a column to sort, a row to chart it.</figcaption>
+        <input id="s-search" placeholder="Filter by issuer name" autocomplete="off">
+        <div class="scroll"><table id="stocks"></table></div>
+      </figure>
+      <figure class="panel w5"><figcaption id="s-title"></figcaption><div id="s-sold"></div><div id="s-holders"></div></figure>
+    </div>
+    <p class="source">The page holds totals, averages, the two fitted models and 40 example rows. The full dataset is rebuilt with <code>pixi run download</code> and <code>pixi run prepare</code>.</p>
+  </div>
+</section>
+
+<section id="method" class="wrap">
+  <h2>Method and sources</h2>
+  <div class="four">
+    <div><h4>Sources</h4><p><a href="https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets">SEC Form 13F data sets</a>, June 2013 to August 2026. FRED series NASDAQCOM, VIXCLS and DGS10. Screenshots from SEC EDGAR.</p></div>
+    <div><h4>Code</h4><p>Python package <code>sell_forecast</code>: polars for data, glum for the GLM, LightGBM, scikit-learn pipelines, dalex for explanation.</p></div>
+    <div><h4>Reproduce</h4><p><code>pixi run download</code>, <code>prepare</code>, <code>train</code>, <code>evaluate</code>, then <code>site</code> for this page.</p></div>
+    <div><h4>Authorship</h4><p>This website was generated entirely by AI from the project's code and results. It is not part of the assessed work and is not investment advice.</p></div>
+  </div>
+</section>
+
+</main>
+
+<div id="tip" hidden></div>
+<script src="data/summary.js"></script>
+<script src="data/cube1.js"></script>
+<script src="data/cube2.js"></script>
+<script src="data/cube3.js"></script>
+<script src="data/cube4.js"></script>
+<script src="data/stocks.js"></script>
+<script src="data/model.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/models.js"></script>
+<script src="js/scenes.js"></script>
+<script src="js/report.js"></script>
+<script src="js/dashboard.js"></script>
+</body>
+</html>
