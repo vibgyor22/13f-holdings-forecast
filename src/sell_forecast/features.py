@@ -6,7 +6,13 @@ from pathlib import Path
 
 import polars as pl
 
-from holdings_forecast.preprocessing import clean_quarter, find_splits
+from sell_forecast.config import PROJECT_ROOT, load_config
+from sell_forecast.preprocessing import (
+    apply_amendments,
+    clean_filings,
+    clean_quarter,
+    find_splits,
+)
 
 
 def make_target(
@@ -69,9 +75,9 @@ def add_features(rows: pl.LazyFrame, last: pl.LazyFrame) -> pl.LazyFrame:
     rows = rows.with_columns(
         # A manager whose positions all have value 0 gets weight 0, not NaN
         weight=(value / value.sum().over("CIK")).fill_nan(0),
-        log_value=value.log1p(),
+        value=value,
         positions=pl.len().over("CIK"),
-        log_portfolio=value.sum().over("CIK").log1p(),
+        portfolio_value=value.sum().over("CIK"),
         holders=pl.len().over("CUSIP"),
     )
 
@@ -81,9 +87,9 @@ def add_features(rows: pl.LazyFrame, last: pl.LazyFrame) -> pl.LazyFrame:
         "CUSIP",
         "PERIODOFREPORT",
         "weight",
-        "log_value",
+        "value",
         "positions",
-        "log_portfolio",
+        "portfolio_value",
         "holders",
         "last_sold",
         "crowd_sold",
@@ -132,7 +138,7 @@ def add_market(rows: pl.LazyFrame) -> pl.LazyFrame:
     return rows.join(quarters, on="PERIODOFREPORT", how="left")
 
 
-def build_dataset(amended: pl.LazyFrame, quarters: list, path: Path) -> None:
+def build_dataset(amended: pl.LazyFrame, quarters: pl.Series, path: Path) -> None:
     """Build the target and features for all quarters and save them to one parquet file.
 
     Each quarter is written to its own file first, so memory use stays small.
@@ -151,3 +157,12 @@ def build_dataset(amended: pl.LazyFrame, quarters: list, path: Path) -> None:
             rows.collect().write_parquet(folder / f"{quarter}.parquet")
         last_target, previous = target, current
     add_market(pl.scan_parquet(folder / "*.parquet")).sink_parquet(path)
+
+
+# Build the prepared dataset: pixi run prepare
+if __name__ == "__main__":
+    amended = apply_amendments(clean_filings())
+    quarters = amended.select("PERIODOFREPORT").unique().collect().to_series().sort()
+    path = PROJECT_ROOT / load_config()["paths"]["prepared"]
+    build_dataset(amended, quarters, path)
+    print("saved", path)

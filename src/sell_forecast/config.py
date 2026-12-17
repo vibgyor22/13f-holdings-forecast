@@ -1,3 +1,5 @@
+"""Project paths and settings."""
+
 from pathlib import Path
 from typing import Any
 
